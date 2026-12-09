@@ -10,7 +10,7 @@ I am not affiliated with MIT. The lab handouts and starter code belong to the MI
 
 | Lab | Topic | Status | Key result |
 |-----|-------|--------|------------|
-| 0 | Introduction / PyTorch basics | not started | — |
+| 0 | Introduction / PyTorch basics | **completed** | VGG variant on CIFAR-10: 92.67% test acc (target >92.5%); baseline 9.2M params / 606M MACs |
 | 1 | GPU basics (CUDA) | not started | — |
 | 2 | Pruning | not started | — |
 | 3 | Neural Architecture Search | not started | — |
