@@ -7,3 +7,5 @@ __pycache__/
 data/
 checkpoints/
 .ipynb_checkpoints/
+OWNER-PUSH-*.sh
+PUSH-RECEIPT-*.txt
