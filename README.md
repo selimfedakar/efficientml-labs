@@ -1,0 +1,35 @@
+# MIT 6.5940 EfficientML — Open Labs, Completed Remotely
+
+Completed lab assignments from **MIT 6.5940: TinyML and Efficient AI Computing** (Fall 2026, Prof. Song Han, [MIT HAN Lab](https://hanlab.mit.edu/courses/2026-fall-65940)), worked through remotely as self-study using the publicly available course materials.
+
+I am not affiliated with MIT. The lab handouts and starter code belong to the MIT HAN Lab teaching team; this repository contains my completed solutions, measurements, and notes. If you want to do the labs yourself, start from the official course page linked above.
+
+**Why these labs:** I build on-device AI for cars ([EXCAR](https://excar.ai)) and contribute to open-source inference infrastructure. Pruning, quantization, and efficient LLM deployment are not academic topics for me — they are the daily constraints of shipping models to hardware with real latency and memory budgets. 6.5940 is the reference course for exactly this stack (the HAN Lab is behind AWQ, among others).
+
+## Labs and results
+
+| Lab | Topic | Status | Key result |
+|-----|-------|--------|------------|
+| 0 | Introduction / PyTorch basics | not started | — |
+| 1 | GPU basics (CUDA) | not started | — |
+| 2 | Pruning | not started | — |
+| 3 | Neural Architecture Search | not started | — |
+| 4 | Quantization | not started | — |
+| 5 | LLM Deployment | not started | — |
+
+Each lab directory contains the completed notebook and a `REPORT.md` with the setup, measured numbers, and what I took away from it. Numbers in the table are filled in only after they are measured and reproducible.
+
+## Method
+
+- Labs run in Google Colab (free T4 GPU) or on a rented GPU where needed, from my own accounts.
+- Every claim in a report is backed by a number produced in the committed notebook — no copied-in results.
+- Reports note where my results diverge from the lab's expected outcomes, and why.
+
+## Course materials
+
+- Course page (Fall 2026): https://hanlab.mit.edu/courses/2026-fall-65940
+- Lectures: https://live.efficientml.ai / [MIT HAN Lab on YouTube](https://www.youtube.com/c/MITHANLab)
+
+---
+
+**Ahmet Selim Fedakar** — software engineering student, building on-device automotive AI at EXCAR.
