@@ -11,7 +11,7 @@ I am not affiliated with MIT. The lab handouts and starter code belong to the MI
 | Lab | Topic | Status | Key result |
 |-----|-------|--------|------------|
 | 0 | Introduction / PyTorch basics | **completed** | VGG variant on CIFAR-10: 92.67% test acc (target >92.5%); baseline 9.2M params / 606M MACs |
-| 1 | GPU basics (CUDA) | not started | — |
+| 1 | GPU basics (roofline, attention, fusion) | **Parts 1–4 completed** | Tri-loop GEMM vs torch.matmul: 11.88s vs 0.16ms (~74,000×); same MLP flips compute→memory-bound as AI drops 215→1.0 (prefill vs decode); fused GeLU 6.5× over 8-kernel eager; SDPA OOM wall at N=16K on T4. Part 5 (flash-attn) needs A100, deferred |
 | 2 | Pruning | **completed** | Gemma-3-270M on WikiText-2: pruned+finetuned PPL 47.31 beats dense 53.36; Wanda vs magnitude channel pruning 110.99 vs 25.4M PPL; −35.67% latency at −29.98% MACs |
 | 3 | Neural Architecture Search | not started | — |
 | 4 | Quantization | not started | — |
