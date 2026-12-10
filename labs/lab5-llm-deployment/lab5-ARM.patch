@@ -1,0 +1,211 @@
+diff --git a/kernels/starter_code/all_techniques.cc b/kernels/starter_code/all_techniques.cc
+index c902e7e..927e991 100644
+--- a/kernels/starter_code/all_techniques.cc
++++ b/kernels/starter_code/all_techniques.cc
+@@ -66,10 +66,26 @@ static void *all_techniques_worker_func(void *args) {
+                 // (3) use `vreinterpretq_s8_u8` to interpret the  vector as int8
+                 // lowbit mask
+                 const uint8x16_t mask_low4bit = vdupq_n_u8(0xf);
++                int8x16_t w0_low = vreinterpretq_s8_u8(vandq_u8(w0, mask_low4bit));
++                int8x16_t w0_high = vreinterpretq_s8_u8(vshrq_n_u8(w0, 4));
++                int8x16_t w1_low = vreinterpretq_s8_u8(vandq_u8(w1, mask_low4bit));
++                int8x16_t w1_high = vreinterpretq_s8_u8(vshrq_n_u8(w1, 4));
++                int8x16_t w2_low = vreinterpretq_s8_u8(vandq_u8(w2, mask_low4bit));
++                int8x16_t w2_high = vreinterpretq_s8_u8(vshrq_n_u8(w2, 4));
++                int8x16_t w3_low = vreinterpretq_s8_u8(vandq_u8(w3, mask_low4bit));
++                int8x16_t w3_high = vreinterpretq_s8_u8(vshrq_n_u8(w3, 4));
+ 
+                 // TODO: apply zero_point to weights and convert the range from (0, 15) to (-8, 7)
+                 // Hint: using `vsubq_s8` to the lower-half and upper-half vectors of weights
+                 const int8x16_t offsets = vdupq_n_s8(8);
++                w0_low = vsubq_s8(w0_low, offsets);
++                w0_high = vsubq_s8(w0_high, offsets);
++                w1_low = vsubq_s8(w1_low, offsets);
++                w1_high = vsubq_s8(w1_high, offsets);
++                w2_low = vsubq_s8(w2_low, offsets);
++                w2_high = vsubq_s8(w2_high, offsets);
++                w3_low = vsubq_s8(w3_low, offsets);
++                w3_high = vsubq_s8(w3_high, offsets);
+ 
+                 // load 128 8-bit activation
+                 const int8x16_t a0 = vld1q_s8(a_start);
+@@ -84,7 +100,18 @@ static void *all_techniques_worker_func(void *args) {
+ 
+                 // TODO: perform dot product and store the result into the intermediate sum, int_sum0
+                 // Hint: use `vdotq_s32` and store the sum for each block in int_sum{0-3}
+-                int32x4_t int_sum0, int_sum1, int_sum2, int_sum3;
++                // QM_ARM interleaving per block: low nibbles pair with the even-indexed activation
++                // half (a0,a2,a4,a6), high nibbles pair with the odd-indexed half (a1,a3,a5,a7).
++                int32x4_t int_sum0 = vdupq_n_s32(0), int_sum1 = vdupq_n_s32(0);
++                int32x4_t int_sum2 = vdupq_n_s32(0), int_sum3 = vdupq_n_s32(0);
++                int_sum0 = vdotq_s32(int_sum0, w0_low, a0);
++                int_sum0 = vdotq_s32(int_sum0, w0_high, a1);
++                int_sum1 = vdotq_s32(int_sum1, w1_low, a2);
++                int_sum1 = vdotq_s32(int_sum1, w1_high, a3);
++                int_sum2 = vdotq_s32(int_sum2, w2_low, a4);
++                int_sum2 = vdotq_s32(int_sum2, w2_high, a5);
++                int_sum3 = vdotq_s32(int_sum3, w3_low, a6);
++                int_sum3 = vdotq_s32(int_sum3, w3_high, a7);
+ 
+                 float s_0 = *s_a++ * *s_w++;
+                 float s_1 = *s_a++ * *s_w++;
+@@ -222,7 +249,17 @@ void MatmulOperator::mat_mul_all_techniques(struct matmul_params *params) {
+     assert(params->block_size == 32);  // support block size 32 for now
+ 
+     // TODO: Thread creation
++    // Split the output columns [0, C.column) evenly across the threads.
++    for (int j = 0; j < num_thread; j++) {
++        threads_args[j].start_j = j * (params->C.column / num_thread);
++        threads_args[j].end_j = (j + 1) * (params->C.column / num_thread);
++        threads_args[j].params = params;
++        pthread_create(&thread_pool[j], NULL, all_techniques_worker_func, &threads_args[j]);
++    }
+ 
+     // TODO: Join threads
++    for (int j = 0; j < num_thread; j++) {
++        pthread_join(thread_pool[j], NULL);
++    }
+ };
+ }  // namespace matmul
+diff --git a/kernels/starter_code/loop_unrolling.cc b/kernels/starter_code/loop_unrolling.cc
+index f64a536..b25a81f 100644
+--- a/kernels/starter_code/loop_unrolling.cc
++++ b/kernels/starter_code/loop_unrolling.cc
+@@ -55,8 +55,29 @@ void MatmulOperator::mat_mul_loop_unrolling(struct matmul_params *params) {
+                 int intermediate_sum0 = 0, intermediate_sum1 = 0, intermediate_sum2 = 0, intermediate_sum3 = 0;
+                 for (int qj = 0; qj < 16; qj++) {
+                     // TODO: decode a packed byte into two int8 in the range of (-8, 7)
++                    // col + 0
++                    uint8_t packed0 = w0_int4[qj];
++                    signed char w0_de_0 = (packed0 & 0x0F) - 8;
++                    signed char w0_de_16 = (packed0 >> 4) - 8;
++                    // col + 1
++                    uint8_t packed1 = w1_int4[qj];
++                    signed char w1_de_0 = (packed1 & 0x0F) - 8;
++                    signed char w1_de_16 = (packed1 >> 4) - 8;
++                    // col + 2
++                    uint8_t packed2 = w2_int4[qj];
++                    signed char w2_de_0 = (packed2 & 0x0F) - 8;
++                    signed char w2_de_16 = (packed2 >> 4) - 8;
++                    // col + 3
++                    uint8_t packed3 = w3_int4[qj];
++                    signed char w3_de_0 = (packed3 & 0x0F) - 8;
++                    signed char w3_de_16 = (packed3 >> 4) - 8;
+ 
+                     // TODO: int8 multiply and accumulate operation
++                    // QM_ARM interleaving: low nibble pairs with a[qj], high nibble with a[qj + 16]
++                    intermediate_sum0 += a_int8[qj] * w0_de_0 + a_int8[qj + 16] * w0_de_16;
++                    intermediate_sum1 += a_int8[qj] * w1_de_0 + a_int8[qj + 16] * w1_de_16;
++                    intermediate_sum2 += a_int8[qj] * w2_de_0 + a_int8[qj + 16] * w2_de_16;
++                    intermediate_sum3 += a_int8[qj] * w3_de_0 + a_int8[qj + 16] * w3_de_16;
+                 }
+                 // dequantize the sum into floating point
+                 acc0 += (float)intermediate_sum0 * s_a * s_w0;
+diff --git a/kernels/starter_code/multithreading.cc b/kernels/starter_code/multithreading.cc
+index ffc540a..c5ecc89 100644
+--- a/kernels/starter_code/multithreading.cc
++++ b/kernels/starter_code/multithreading.cc
+@@ -110,7 +110,17 @@ void MatmulOperator::mat_mul_multithreading(struct matmul_params* params) {
+     struct multithreading_thread_args threads_args[num_thread];
+ 
+     // TODO: Thread creation
++    // Split the output columns [0, n) evenly across the threads.
++    for (int j = 0; j < num_thread; j++) {
++        threads_args[j].start = j * (n / num_thread);
++        threads_args[j].end = (j + 1) * (n / num_thread);
++        threads_args[j].params = params;
++        pthread_create(&thread_pool[j], NULL, multithreading_worker_func, &threads_args[j]);
++    }
+ 
+     // TODO: Join threads
++    for (int j = 0; j < num_thread; j++) {
++        pthread_join(thread_pool[j], NULL);
++    }
+ };
+ }  // namespace matmul
+diff --git a/kernels/starter_code/multithreading_loop_unrolling.cc b/kernels/starter_code/multithreading_loop_unrolling.cc
+index 4a3b014..74d78d4 100644
+--- a/kernels/starter_code/multithreading_loop_unrolling.cc
++++ b/kernels/starter_code/multithreading_loop_unrolling.cc
+@@ -57,8 +57,29 @@ static void *multithreading_loop_unrolling_worker_func(void *args) {
+                 int intermediate_sum0 = 0, intermediate_sum1 = 0, intermediate_sum2 = 0, intermediate_sum3 = 0;
+                 for (int qj = 0; qj < 16; qj++) {
+                     // TODO: decode a packed byte into two int8 in the range of (-8, 7)
++                    // col + 0
++                    uint8_t packed0 = w0_int4[qj];
++                    signed char w0_de_0 = (packed0 & 0x0F) - 8;
++                    signed char w0_de_16 = (packed0 >> 4) - 8;
++                    // col + 1
++                    uint8_t packed1 = w1_int4[qj];
++                    signed char w1_de_0 = (packed1 & 0x0F) - 8;
++                    signed char w1_de_16 = (packed1 >> 4) - 8;
++                    // col + 2
++                    uint8_t packed2 = w2_int4[qj];
++                    signed char w2_de_0 = (packed2 & 0x0F) - 8;
++                    signed char w2_de_16 = (packed2 >> 4) - 8;
++                    // col + 3
++                    uint8_t packed3 = w3_int4[qj];
++                    signed char w3_de_0 = (packed3 & 0x0F) - 8;
++                    signed char w3_de_16 = (packed3 >> 4) - 8;
+ 
+                     // TODO: int8 multiply and accumulate operation
++                    // QM_ARM interleaving: low nibble pairs with a[qj], high nibble with a[qj + 16]
++                    intermediate_sum0 += a_int8[qj] * w0_de_0 + a_int8[qj + 16] * w0_de_16;
++                    intermediate_sum1 += a_int8[qj] * w1_de_0 + a_int8[qj + 16] * w1_de_16;
++                    intermediate_sum2 += a_int8[qj] * w2_de_0 + a_int8[qj + 16] * w2_de_16;
++                    intermediate_sum3 += a_int8[qj] * w3_de_0 + a_int8[qj + 16] * w3_de_16;
+                 }
+                 // dequantize the sum into floating point
+                 acc0 += (float)intermediate_sum0 * s_a * s_w0;
+@@ -131,7 +152,19 @@ void MatmulOperator::mat_mul_multithreading_loop_unrolling(struct matmul_params
+     assert(params->block_size == 32);  // support block size 32 for now
+ 
+     // TODO: Thread creation
++    // Split the output columns [0, n) evenly across the threads. Each thread's inner
++    // loop advances col by 4 (loop unrolling), so each range is a multiple of 4
++    // because n is a multiple of num_thread and of 4 for the tested shapes.
++    for (int j = 0; j < num_thread; j++) {
++        threads_args[j].start = j * (n / num_thread);
++        threads_args[j].end = (j + 1) * (n / num_thread);
++        threads_args[j].params = params;
++        pthread_create(&thread_pool[j], NULL, multithreading_loop_unrolling_worker_func, &threads_args[j]);
++    }
+ 
+     // TODO: Join threads
++    for (int j = 0; j < num_thread; j++) {
++        pthread_join(thread_pool[j], NULL);
++    }
+ };
+ }  // namespace matmul
+diff --git a/kernels/starter_code/simd_programming.cc b/kernels/starter_code/simd_programming.cc
+index a65c48a..c430d85 100644
+--- a/kernels/starter_code/simd_programming.cc
++++ b/kernels/starter_code/simd_programming.cc
+@@ -63,10 +63,14 @@ void MatmulOperator::mat_mul_simd_programming(struct matmul_params *params) {
+                 // (3) use `vreinterpretq_s8_u8` to interpret the  vector as int8
+                 // lowbit mask
+                 const uint8x16_t mask_low4bit = vdupq_n_u8(0xf);
++                int8x16_t w0_low = vreinterpretq_s8_u8(vandq_u8(w0, mask_low4bit));
++                int8x16_t w0_high = vreinterpretq_s8_u8(vshrq_n_u8(w0, 4));
+ 
+                 // TODO: apply zero_point to weights and convert the range from (0, 15) to (-8, 7)
+                 // Hint: using `vsubq_s8` to the lower-half and upper-half vectors of weights
+                 const int8x16_t offsets = vdupq_n_s8(8);
++                w0_low = vsubq_s8(w0_low, offsets);
++                w0_high = vsubq_s8(w0_high, offsets);
+ 
+                 // load 32 8-bit activation
+                 const int8x16_t a0 = vld1q_s8(a_start);
+@@ -76,7 +80,11 @@ void MatmulOperator::mat_mul_simd_programming(struct matmul_params *params) {
+                 // TODO: perform dot product and store the result into the intermediate sum, int_sum0
+                 // Hint: use `vdotq_s32` to compute sumv0 = a0 * lower-half weights + a1 * upper-half weights
+                 // int32x4 vector to store intermediate sum
+-                int32x4_t int_sum0;
++                // QM_ARM interleaving: a0 (acts 0..15) pairs with the low nibbles (w0..w15),
++                //                      a1 (acts 16..31) pairs with the high nibbles (w16..w31).
++                int32x4_t int_sum0 = vdupq_n_s32(0);
++                int_sum0 = vdotq_s32(int_sum0, w0_low, a0);
++                int_sum0 = vdotq_s32(int_sum0, w0_high, a1);
+ 
+                 float s_0 = *s_a++ * *s_w++;
+                 sumv0 = vmlaq_n_f32(sumv0, vcvtq_f32_s32(int_sum0), s_0);
