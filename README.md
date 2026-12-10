@@ -14,7 +14,7 @@ I am not affiliated with MIT. The lab handouts and starter code belong to the MI
 | 1 | GPU basics (roofline, attention, fusion) | **Parts 1–4 completed** | Tri-loop GEMM vs torch.matmul: 11.88s vs 0.16ms (~74,000×); same MLP flips compute→memory-bound as AI drops 215→1.0 (prefill vs decode); fused GeLU 6.5× over 8-kernel eager; SDPA OOM wall at N=16K on T4. Part 5 (flash-attn) needs A100, deferred |
 | 2 | Pruning | **completed** | Gemma-3-270M on WikiText-2: pruned+finetuned PPL 47.31 beats dense 53.36; Wanda vs magnitude channel pruning 110.99 vs 25.4M PPL; −35.67% latency at −29.98% MACs |
 | 3 | Neural Architecture Search | not started | — |
-| 4 | Quantization | not started | — |
+| 4 | Quantization | **completed** | OPT-1.3B 3-bit weight-only: naive 121.90 PPL (destroyed) → salient-1%-FP16 17.15 → AWQ auto-scale 17.92, all at ~10.2× smaller (5043→495 MiB); random-1% protection 123.92 proves it's activation saliency not FP16 count; scale-factor U-curve min 18.93 at s=2 |
 | 5 | LLM Deployment | not started | — |
 
 Each lab directory contains the completed notebook and a `REPORT.md` with the setup, measured numbers, and what I took away from it. Numbers in the table are filled in only after they are measured and reproducible.
