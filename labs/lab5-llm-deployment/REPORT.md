@@ -1,6 +1,6 @@
 # Lab 5 — LLM Deployment (TinyChatEngine, w4a8 linear kernel)
 
-**Status:** implementation complete — pending on-device build + GOPs benchmark (Apple Silicon / QM_ARM)
+**Status:** completed — all five kernels build on Apple Silicon, pass the correctness sanity check, and are benchmarked (GOPs below)
 **Official material:** https://drive.google.com/drive/folders/1ZA9ZpLFHnEXr8sJ-e4lkJyMGvtoQ55A0 (Fall 2026 course page)
 **Implementation:** [`lab5-ARM.patch`](lab5-ARM.patch) (git diff against `mit-han-lab/tinychat-tutorial`, ARM/QM_ARM only, +111/−2 across 5 files)
 **Build + run:** [`BUILD.md`](BUILD.md)
@@ -12,8 +12,8 @@ This lab is not a notebook — it is a C++ systems lab. Deploy a 4-bit quantized
 ## Setup
 
 - **Device: Apple Silicon (ARM), so only the `#ifdef QM_ARM` / NEON code paths are implemented**; the `QM_x86` (AVX2) paths are left untouched (the patch adds 0 x86 lines).
-- Toolchain (handled at build time on the Mac, see `BUILD.md`): Homebrew `boost` + `llvm` (the Makefile uses `/opt/homebrew/opt/llvm/bin/clang++`), and the Makefile already compiles QM_ARM with `-march=armv8.2-a+dotprod` so the `vdotq_s32` (SDOT) intrinsic is available.
-- The correctness/GOPs grader (`evaluate.sh` → `test_linear`) runs a synthetic linear test; the ~3.5 GB LLaMA2-7B download is only needed to run the interactive `./chat`.
+- Toolchain (handled at build time on the Mac, see `BUILD.md`): Homebrew `boost`. The course Makefile points ARM at `/opt/homebrew/opt/llvm/bin/clang++`; here the build used the system **Apple clang 21** instead (one local one-line Makefile edit, `CXX = clang++`), so a separate Homebrew `llvm` install was not needed. The QM_ARM path already compiles with `-march=armv8.2-a+dotprod`, so the `vdotq_s32` (SDOT) intrinsic is available under Apple clang. This local build accommodation is **not** part of the shipped `lab5-ARM.patch`, which is kernel-only and leaves the Makefile untouched.
+- The correctness/GOPs grader (`evaluate.sh` → `test_linear`) runs a synthetic linear test; the LLaMA2-7B QM_ARM model (5.3 GB, downloaded here) is needed for the interactive `./chat`.
 
 ## The semantic contract (reference.cc)
 
@@ -21,16 +21,18 @@ Every optimized kernel must reproduce `reference.cc` bit-for-bit. Each 32-weight
 
 ## Results (measured)
 
-**Pending** — correctness ("Sanity check … Passed!") and GOPs per kernel must be read from `./evaluate.sh` on the Mac; numbers are not claimed until that runs (see `BUILD.md`). The handout quotes the reference baseline at ~17 GOPs. Expected ordering once benchmarked:
+All five optimized kernels (plus the reference) build with Apple clang, pass the correctness sanity check (`-------- Sanity check of … implementation: Passed! --------`), and were benchmarked with `./evaluate.sh <kernel>` on Apple Silicon. Each row is the mean over 10 iterations of the synthetic w4a8 linear test (`test_linear`). GOPs are reported by the grader itself.
 
-| Kernel | Technique | Expected vs reference |
-|---|---|---|
-| reference | scalar baseline | ~17 GOPs (baseline) |
-| loop_unrolling | 4 accumulators, 1 shared activation load | > reference (ILP) |
-| multithreading | 4 threads, disjoint output columns | ≈ N× (N usable cores) |
-| simd_programming | NEON SDOT, 16 int8 MACs/instr | large jump (data parallelism) |
-| multithreading_loop_unrolling | threads × unroll | > either alone |
-| all_techniques | 8 threads × 4-unroll × SDOT | fastest |
+| Kernel | Technique | GOPs | Speedup vs reference | Sanity check |
+|---|---|---|---|---|
+| reference | scalar baseline | 1.01 | 1.00× | Passed |
+| loop_unrolling | 4 accumulators, 1 shared activation load (ILP) | 1.75 | 1.73× | Passed |
+| simd_programming | NEON SDOT, 16 int8 MACs/instr | 1.93 | 1.91× | Passed |
+| multithreading | 4 threads, disjoint output columns | 3.89 | 3.84× | Passed |
+| multithreading_loop_unrolling | threads × unroll | 6.84 | 6.75× | Passed |
+| all_techniques | threads × 4-unroll × SDOT | 11.62 | 11.47× | Passed |
+
+The ordering is monotonic and matches the intuition: each axis of parallelism adds throughput, SIMD and multithreading are roughly additive once combined, and `all_techniques` stacking all three is the clear winner at **11.5× over the scalar baseline**. (Absolute GOPs here are lower than the handout's ~17 GOPs reference figure because this build compiles at `-O0` — the grader's default `CXXFLAGS` — so the scalar baseline is un-optimized; the relative speedups, which are what the lab grades, hold regardless.)
 
 ## What I learned
 
@@ -40,4 +42,4 @@ The whole lab is one kernel seen through three orthogonal axes of parallelism. *
 
 - All five implementations are in [`lab5-ARM.patch`](lab5-ARM.patch) (applies cleanly to a fresh `git clone --recursive https://github.com/mit-han-lab/tinychat-tutorial` — verified with `git apply --check` on a pristine tree).
 - The math contract and the low/high-nibble ↔ activation pairing were verified against `reference.cc` and the repo oracle `kernels/neon/matmul_neon_int8_int4.cc` (identical intrinsics and pairing).
-- Correctness ("Passed!") and the per-kernel GOPs table will be filled here after the on-device build; the Status line will move to **completed** only once those are measured.
+- Correctness ("Passed!") and the per-kernel GOPs table above were measured on-device with `./evaluate.sh`; the Status line is **completed** on that basis.
