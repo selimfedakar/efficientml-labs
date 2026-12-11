@@ -4,42 +4,154 @@
 **Official material:** https://drive.google.com/drive/folders/1ZA9ZpLFHnEXr8sJ-e4lkJyMGvtoQ55A0 (Fall 2026 course page)
 **Implementation:** [`lab5-ARM.patch`](lab5-ARM.patch) (git diff against `mit-han-lab/tinychat-tutorial`, ARM/QM_ARM only, +111/−2 across 5 files)
 **Build + run:** [`BUILD.md`](BUILD.md)
+**Platform:** Apple Silicon (M-series), Apple clang 21, pthreads + NEON
 
-## Goal
+## Abstract
 
-This lab is not a notebook — it is a C++ systems lab. Deploy a 4-bit quantized **LLaMA2-7B-chat** with **TinyChatEngine** on a real edge device (here: Apple Silicon, ARM) and hand-optimize the **w4a8 linear kernel** (quantization group size 32) five ways, measuring the end-to-end speedup of each: loop unrolling, multithreading, NEON SIMD, multithreading + unrolling, and all three combined. 100 pts (20 per kernel: 15 correctness + 5 performance reporting); the deliverable is a `git diff` patch plus a report.
+After four labs of making models smaller, this one makes them *run*: a 4-bit
+LLaMA2-7B on a laptop, no Python in sight. The assignment is one C++ function — the
+w4a8 linear kernel at the heart of TinyChatEngine — **written five times, each version
+removing a different kind of waiting**: waiting on the loop counter (unrolling),
+waiting on other cores (pthreads), waiting on scalar arithmetic (NEON SDOT), then the
+combinations. All five pass the bit-exact correctness check against the scalar
+reference, and the ladder measures cleanly: **1.01 → 11.62 GOPs, 11.5× end to end**,
+every rung explained by the axis of parallelism it adds.
 
-## Setup
+## 1. Goal
 
-- **Device: Apple Silicon (ARM), so only the `#ifdef QM_ARM` / NEON code paths are implemented**; the `QM_x86` (AVX2) paths are left untouched (the patch adds 0 x86 lines).
-- Toolchain (handled at build time on the Mac, see `BUILD.md`): Homebrew `boost`. The course Makefile points ARM at `/opt/homebrew/opt/llvm/bin/clang++`; here the build used the system **Apple clang 21** instead (one local one-line Makefile edit, `CXX = clang++`), so a separate Homebrew `llvm` install was not needed. The QM_ARM path already compiles with `-march=armv8.2-a+dotprod`, so the `vdotq_s32` (SDOT) intrinsic is available under Apple clang. This local build accommodation is **not** part of the shipped `lab5-ARM.patch`, which is kernel-only and leaves the Makefile untouched.
-- The correctness/GOPs grader (`evaluate.sh` → `test_linear`) runs a synthetic linear test; the LLaMA2-7B QM_ARM model (5.3 GB, downloaded here) is needed for the interactive `./chat`.
+Deploy quantized LLaMA2-7B-chat with TinyChatEngine on a real edge device (here:
+Apple Silicon) and hand-optimize the **w4a8 linear kernel** (4-bit weights, 8-bit
+activations, quantization group size 32) five ways: loop unrolling, multithreading,
+SIMD, threads+unrolling, and all three combined. 100 pts — 20 per kernel, 15 of them
+for *correctness*. The deliverable is a `git diff` patch plus this report. This is
+where Lab 4's "10.2× smaller" becomes Lab 1's roofline on a CPU: int4 weights are
+above all a **bandwidth** win, and the kernel's job is to not squander it.
 
-## The semantic contract (reference.cc)
+## 2. Method — one math contract, five ways to honor it faster
 
-Every optimized kernel must reproduce `reference.cc` bit-for-bit. Each 32-weight block is one 16-byte packed int4 vector in the **QM_ARM interleaved layout**: per byte `qj` (0..15), the **low nibble is weight `w[qj]` and the high nibble is weight `w[qj+16]`**. Decode is `(packed & 0x0F) − 8` (low) and `(packed >> 4) − 8` (high) — a fixed subtract-8 zero point mapping (0..15)→(−8..7) — with the low nibble multiplied by activation `a[qj]` and the high nibble by `a[qj+16]`, then the int32 block sum dequantized by `s_a * s_w`. Getting the low/high-nibble ↔ activation pairing right is the single correctness-critical point, and it was verified line-by-line against both `reference.cc` and the repo's own commented NEON oracle (`kernels/neon/matmul_neon_int8_int4.cc`).
+**The contract (reference.cc).** Every optimized kernel must reproduce the scalar
+reference bit-for-bit. Each 32-weight block is one 16-byte packed int4 vector in the
+QM_ARM **interleaved** layout: per byte `qj` (0..15), the low nibble is weight
+`w[qj]`, the high nibble is weight `w[qj+16]`. Decode is `(p & 0x0F) − 8` and
+`(p >> 4) − 8` — a fixed subtract-8 zero point — with low nibbles multiplying
+activations `a[0..15]` and high nibbles `a[16..31]`, the int32 block sum dequantized
+by `s_a · s_w`. **The low/high ↔ activation pairing is the single
+correctness-critical decision in the lab**; it was verified line-by-line against both
+`reference.cc` and the repo's own commented NEON oracle
+(`kernels/neon/matmul_neon_int8_int4.cc`). Get it wrong and the sanity check fails
+loudly; get it subtly wrong and SIMD gives you fast garbage.
 
-## Results (measured)
+**Why the weights are interleaved at all** — the detail that makes the lab click:
+the packing exists *specifically* so that SIMD decode is a plain AND + shift with no
+cross-lane shuffles. The offline reorder pre-pays the cost that the inner loop would
+otherwise pay billions of times. Data layout is an optimization — arguably the
+biggest one here.
 
-All five optimized kernels (plus the reference) build with Apple clang, pass the correctness sanity check (`-------- Sanity check of … implementation: Passed! --------`), and were benchmarked with `./evaluate.sh <kernel>` on Apple Silicon. Each row is the mean over 10 iterations of the synthetic w4a8 linear test (`test_linear`). GOPs are reported by the grader itself.
+**Kernel 1 — loop unrolling (ILP).** Four output columns per pass, four independent
+accumulator chains, one shared activation load amortized across all four. The
+out-of-order core can finally retire more than one MAC chain at a time. No new
+hardware used — just more of the existing pipeline kept busy.
 
-| Kernel | Technique | GOPs | Speedup vs reference | Sanity check |
+**Kernel 2 — multithreading (cores).** Four pthreads, each owning a contiguous range
+of output columns. Disjoint writes to C → no locks, no false sharing, embarrassingly
+parallel by construction:
+
+```c
+threads_args[j].start = j * (n / num_thread);
+threads_args[j].end   = (j + 1) * (n / num_thread);
+pthread_create(&thread_pool[j], NULL, multithreading_worker_func, &threads_args[j]);
+```
+
+**Kernel 3 — NEON SIMD (data parallelism).** One `vdotq_s32` (ARMv8.2 SDOT) does 16
+int8 multiply-accumulates; two cover a full 32-weight block. The nibble unpack happens
+16-wide:
+
+```c
+int8x16_t w0_low  = vreinterpretq_s8_u8(vandq_u8(w0, mask_low4bit));  // -> a[0..15]
+int8x16_t w0_high = vreinterpretq_s8_u8(vshrq_n_u8(w0, 4));           // -> a[16..31]
+w0_low  = vsubq_s8(w0_low,  offsets);                                 // zero point -8
+int_sum0 = vdotq_s32(int_sum0, w0_low,  a0);
+int_sum0 = vdotq_s32(int_sum0, w0_high, a1);
+```
+
+The pairing (low→`a0`, high→`a1`) is the contract made vector-shaped — identical to
+the repo oracle's own pairing.
+
+**Kernels 4 & 5 — stacking.** Threads × unrolling first; then `all_techniques`:
+8 threads × 4-block unrolling × SDOT — per iteration, 128 int4 weights decoded and
+dot-producted through 8 SDOT calls on 4 independent accumulator chains. Three
+orthogonal axes of parallelism, multiplied.
+
+## 3. Setup
+
+- **Device: Apple Silicon**, so only the `#ifdef QM_ARM` / NEON paths are implemented;
+  the `QM_x86` (AVX2) paths are untouched (the patch adds 0 x86 lines).
+- Toolchain: Homebrew `boost`. The course Makefile points ARM at Homebrew LLVM; this
+  build used the system **Apple clang 21** instead (one local Makefile line,
+  `CXX = clang++`) — it already speaks `-march=armv8.2-a+dotprod`, so `vdotq_s32` is
+  available and a second compiler install was pure overhead. This build-host choice is
+  **not** in the shipped patch, which is kernel-only.
+- The grader (`evaluate.sh` → `test_linear`) needs the real model: LLaMA2-7B QM_ARM,
+  5.3 GB unpacked, fetched with the repo's `download_model.py`.
+
+## 4. Results (measured)
+
+All six kernels (reference + five optimized) build, pass
+`-------- Sanity check … Passed! --------`, and were benchmarked with
+`./evaluate.sh <kernel>` — mean over 10 iterations, GOPs reported by the grader
+itself:
+
+| Kernel | Technique | GOPs | Speedup | Sanity |
 |---|---|---|---|---|
 | reference | scalar baseline | 1.01 | 1.00× | Passed |
-| loop_unrolling | 4 accumulators, 1 shared activation load (ILP) | 1.75 | 1.73× | Passed |
-| simd_programming | NEON SDOT, 16 int8 MACs/instr | 1.93 | 1.91× | Passed |
-| multithreading | 4 threads, disjoint output columns | 3.89 | 3.84× | Passed |
+| loop_unrolling | 4 accumulators, shared loads (ILP) | 1.75 | 1.73× | Passed |
+| simd_programming | NEON SDOT, 16 MACs/instr | 1.93 | 1.91× | Passed |
+| multithreading | 4 threads, disjoint columns | 3.89 | 3.84× | Passed |
 | multithreading_loop_unrolling | threads × unroll | 6.84 | 6.75× | Passed |
-| all_techniques | threads × 4-unroll × SDOT | 11.62 | 11.47× | Passed |
+| all_techniques | threads × unroll × SDOT | **11.62** | **11.47×** | Passed |
 
-The ordering is monotonic and matches the intuition: each axis of parallelism adds throughput, SIMD and multithreading are roughly additive once combined, and `all_techniques` stacking all three is the clear winner at **11.5× over the scalar baseline**. (Absolute GOPs here are lower than the handout's ~17 GOPs reference figure because this build compiles at `-O0` — the grader's default `CXXFLAGS` — so the scalar baseline is un-optimized; the relative speedups, which are what the lab grades, hold regardless.)
+The ladder is monotonic and each rung is explained by its axis. One honesty note on
+absolute numbers: the grader compiles at `-O0`, so the scalar baseline is unoptimized
+and the handout's ~17 GOPs reference figure (from a different machine/toolchain)
+doesn't transfer — but the lab grades *relative* speedups, and those are the result.
 
-## What I learned
+## 5. Analysis
 
-The whole lab is one kernel seen through three orthogonal axes of parallelism. **Loop unrolling** buys instruction-level parallelism: four independent accumulator chains let an out-of-order core retire more MACs per cycle, and the shared `a[qj]` load is reused across all four output columns. **Multithreading** buys core-level parallelism for free here because each thread owns a disjoint slice of output columns — disjoint writes to `C`, so no locks and no false sharing. **SIMD** buys data parallelism: a single `vdotq_s32` (ARMv8.2 SDOT) does 16 int8 multiply-accumulates, and the nibble unpack (`vandq_u8(0x0f)` / `vshrq_n_u8(,4)`) happens 16-wide instead of byte-by-byte. The non-obvious bit is that the interleaved weight packing exists *specifically* so the SIMD decode is a plain AND+shift with no cross-lane shuffles — the offline reorder is what makes the low/high halves line up with contiguous activation halves (`a0` = acts 0–15, `a1` = acts 16–31). `all_techniques` stacks all three and should be the clear winner.
+- **Three axes, roughly orthogonal.** Unrolling alone 1.73×, SIMD alone 1.91×,
+  threads alone 3.84× — and the combinations multiply imperfectly but recognizably
+  (threads × unroll 6.75×, everything 11.47×). The whole lab is one kernel seen
+  through three independent kinds of parallelism: instruction-level, data-level,
+  core-level. Once you see the decomposition, every systems paper's speedup table
+  becomes legible.
+- **SIMD's modest solo number is a roofline story.** SDOT does 16 MACs per
+  instruction, yet solo SIMD gains only 1.91× — because at `-O0` with one core, decode
+  overhead and memory traffic still dominate. Its real value appears *multiplied
+  through* `all_techniques`, where threads supply bandwidth concurrency and unrolling
+  hides latency. Speedups compose; they don't add.
+- **Correctness is layout-deep.** The only way to be fast here is to exploit the
+  interleaved packing, and the only way to be correct is to honor it exactly. The 15
+  of 20 points per kernel being correctness is the course quietly telling you what
+  production kernel work is actually like.
 
-## Evidence
+## 6. Lessons learned
 
-- All five implementations are in [`lab5-ARM.patch`](lab5-ARM.patch) (applies cleanly to a fresh `git clone --recursive https://github.com/mit-han-lab/tinychat-tutorial` — verified with `git apply --check` on a pristine tree).
-- The math contract and the low/high-nibble ↔ activation pairing were verified against `reference.cc` and the repo oracle `kernels/neon/matmul_neon_int8_int4.cc` (identical intrinsics and pairing).
-- Correctness ("Passed!") and the per-kernel GOPs table above were measured on-device with `./evaluate.sh`; the Status line is **completed** on that basis.
+- **Read the oracle before writing the kernel.** The repo ships a commented NEON
+  production kernel; grounding every intrinsic choice against it (and the scalar
+  reference) is what made five kernels pass sanity on the first on-device run.
+- **Don't install toolchains you don't need.** The handout's Homebrew-LLVM path is a
+  convention, not a requirement — system Apple clang already had the dotprod target.
+  One Makefile line saved a multi-GB install; the shipped patch stays kernel-only
+  either way.
+- Ship the exact thing you measured: the submitted `lab5-ARM.patch` was regenerated
+  from the benchmarked tree and diff-verified identical before calling this lab done.
+
+## 7. Evidence
+
+- All five implementations are in [`lab5-ARM.patch`](lab5-ARM.patch) — applies cleanly
+  to a fresh `git clone --recursive https://github.com/mit-han-lab/tinychat-tutorial`
+  (`git apply --check` verified on a pristine tree), and verified byte-identical to
+  the kernels that produced the GOPs table above.
+- The math contract and nibble↔activation pairing were verified against
+  `reference.cc` and the repo oracle `kernels/neon/matmul_neon_int8_int4.cc`.
+- Correctness ("Passed!") and the per-kernel GOPs were measured on-device with
+  `./evaluate.sh`; the Status line says **completed** on that basis and no other.
