@@ -22,14 +22,17 @@ repository contains my completed solutions, measurements, and reports.
 [EXCAR](https://excar.ai) team, where two of our three people, Dr. Alkan (Harvard AI
 research) and I, own the model-efficiency work. Pruning, quantization, and efficient
 LLM deployment are not academic topics for us; they are the daily constraints of
-shipping models to hardware with real latency and memory budgets. I had been following
-this literature well before it became a job: the compute-bound versus memory-bound
-reasoning that Lab 1 formalizes is something I had already worked through in Stanford's
-CS336, in my own
+shipping models to hardware with real latency and memory budgets. **I had been
+following this literature well before it became a job: the compute-bound versus
+memory-bound reasoning that Lab 1 formalizes is something I had already worked through
+in Stanford's CS336.** Five months ago, in my own
 [benchmarking and profiling](https://github.com/selimfedakar/My_Stanford_CS336_Language_Modeling/tree/main/cs336_thirteenth_benchmarking_profiling_dynamics)
-and
-[GPU-parallelism](https://github.com/selimfedakar/My_Stanford_CS336_Language_Modeling/tree/main/cs336_sixteenth_ptx_parallelism)
-write-ups. 6.5940 is the reference course for exactly this stack (the HAN Lab is behind
+notes, I wrote: *"Today, I explored the 'Gold Standard' of performance measurement"*;
+and in the
+[GPU abstraction layers and parallelism](https://github.com/selimfedakar/My_Stanford_CS336_Language_Modeling/tree/main/cs336_sixteenth_ptx_parallelism)
+finale: *"I documented the transition from single-kernel efficiency to massive
+multi-machine scaling."* These labs are where those sentences stop being notes and
+become measurements. 6.5940 is the reference course for exactly this stack (the HAN Lab is behind
 AWQ, among others), so when a summer visit to Cambridge put the course on my radar, the
 honest way to engage with it was to do the work.
 
@@ -131,12 +134,6 @@ labs/lab3-nas/              predictor-based NAS on a supernet  REPORT.md + lab3.
 labs/lab4-quantization/     linear quant -> 3-bit -> AWQ       REPORT.md + lab4.ipynb (+ <1MB Kaggle copy)
 labs/lab5-llm-deployment/   w4a8 ARM/NEON kernels, TinyChat    REPORT.md + lab5-ARM.patch + BUILD.md
 ```
-
-## Acknowledgments
-
-The course, the handouts, and the starter code are the work of Prof. Song Han and the
-MIT HAN Lab teaching team, who make them publicly available, which is the only reason a
-project like this is possible. Errors in the solutions and reports are mine.
 
 ---
 
